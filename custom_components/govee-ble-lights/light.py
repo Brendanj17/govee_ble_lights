@@ -34,6 +34,12 @@ UUID_CONTROL_CHARACTERISTIC = '00010203-0405-0607-0809-0a0b0c0d2b11'
 EFFECT_PARSE = re.compile("\[(\d+)/(\d+)/(\d+)/(\d+)]")
 SEGMENTED_MODELS = ['H6053', 'H6072', 'H6102', 'H6199']
 
+# Models whose firmware ACKs the legacy MANUAL (0x02) color write but silently
+# discards it; they only apply color via mode 0x0D. Verified on-device against
+# a Matter-firmware H6011 (2026-08). These bulbs also take brightness on a
+# 0-100 scale (values above 100 clamp), so HA's 0-255 must be scaled down.
+MODE_0D_MODELS = ['H6011']
+
 class LedCommand(IntEnum):
     """ A control command packet's type. """
     POWER = 0x01
@@ -48,6 +54,7 @@ class LedMode(IntEnum):
     Currently only manual is supported.
     """
     MANUAL = 0x02
+    MANUAL_0D = 0x0D
     MICROPHONE = 0x06
     SCENES = 0x05
     SEGMENTS = 0x15
@@ -213,6 +220,7 @@ class GoveeBluetoothLight(LightEntity):
         self._mac = hub.address
         self._model = config_entry.data["model"]
         self._is_segmented = self._model in SEGMENTED_MODELS
+        self._use_mode_0d = self._model in MODE_0D_MODELS
         self._ble_device = ble_device
         self._state = None
         self._brightness = None
@@ -261,7 +269,9 @@ class GoveeBluetoothLight(LightEntity):
 
         if ATTR_BRIGHTNESS in kwargs:
             brightness = kwargs.get(ATTR_BRIGHTNESS, 255)
-            commands.append(self._prepareSinglePacketData(LedCommand.BRIGHTNESS, [brightness]))
+            # MODE_0D_MODELS take brightness as 0-100, not raw 0-255
+            value = max(1, round(brightness * 100 / 255)) if self._use_mode_0d else brightness
+            commands.append(self._prepareSinglePacketData(LedCommand.BRIGHTNESS, [value]))
             self._brightness = brightness
 
         if ATTR_RGB_COLOR in kwargs:
@@ -272,7 +282,8 @@ class GoveeBluetoothLight(LightEntity):
                                                               [LedMode.SEGMENTS, 0x01, red, green, blue, 0x00, 0x00, 0x00,
                                                                0x00, 0x00, 0xFF, 0x7F]))
             else:
-                commands.append(self._prepareSinglePacketData(LedCommand.COLOR, [LedMode.MANUAL, red, green, blue]))
+                mode = LedMode.MANUAL_0D if self._use_mode_0d else LedMode.MANUAL
+                commands.append(self._prepareSinglePacketData(LedCommand.COLOR, [mode, red, green, blue]))
         if ATTR_EFFECT in kwargs:
             effect = kwargs.get(ATTR_EFFECT)
             if len(effect) > 0:
