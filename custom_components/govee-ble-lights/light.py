@@ -221,6 +221,14 @@ class GoveeBluetoothLight(LightEntity):
         self._model = config_entry.data["model"]
         self._is_segmented = self._model in SEGMENTED_MODELS
         self._use_mode_0d = self._model in MODE_0D_MODELS
+        if self._use_mode_0d:
+            # These bulbs carry a native color-temperature field in the 0x0D
+            # frame; RGB(255,255,255) "white" renders PURPLE on them, so
+            # expose real COLOR_TEMP alongside RGB. Verified on-device
+            # 2026-08-23: kelvin latches at payload bytes [4:6] big-endian.
+            self._attr_supported_color_modes = {ColorMode.COLOR_TEMP, ColorMode.RGB}
+            self._attr_min_color_temp_kelvin = 2700
+            self._attr_max_color_temp_kelvin = 6500
         self._ble_device = ble_device
         self._state = None
         self._brightness = None
@@ -274,7 +282,19 @@ class GoveeBluetoothLight(LightEntity):
             commands.append(self._prepareSinglePacketData(LedCommand.BRIGHTNESS, [value]))
             self._brightness = brightness
 
-        if ATTR_RGB_COLOR in kwargs:
+        if ATTR_COLOR_TEMP_KELVIN in kwargs and self._use_mode_0d:
+            kelvin = max(2700, min(6500, int(kwargs.get(ATTR_COLOR_TEMP_KELVIN))))
+            # Native CT write: same 0x05/0x0D frame with kelvin big-endian
+            # after the RGB bytes; firmware ignores the RGB bytes when kelvin
+            # is non-zero and zeroes the kelvin field on a plain RGB write
+            # (A/B verified against this bulb 2026-08-23). Never send white
+            # as RGB 255,255,255 - it renders purple.
+            commands.append(self._prepareSinglePacketData(
+                LedCommand.COLOR,
+                [LedMode.MANUAL_0D, 0x00, 0x00, 0x00, kelvin >> 8, kelvin & 0xFF]))
+            self._attr_color_temp_kelvin = kelvin
+            self._attr_color_mode = ColorMode.COLOR_TEMP
+        elif ATTR_RGB_COLOR in kwargs:
             red, green, blue = kwargs.get(ATTR_RGB_COLOR)
 
             if self._is_segmented:
@@ -284,6 +304,7 @@ class GoveeBluetoothLight(LightEntity):
             else:
                 mode = LedMode.MANUAL_0D if self._use_mode_0d else LedMode.MANUAL
                 commands.append(self._prepareSinglePacketData(LedCommand.COLOR, [mode, red, green, blue]))
+                self._attr_color_mode = ColorMode.RGB
         if ATTR_EFFECT in kwargs:
             effect = kwargs.get(ATTR_EFFECT)
             if len(effect) > 0:
